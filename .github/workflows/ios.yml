@@ -1,0 +1,107 @@
+name: iOS
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  ipa:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      # Es reicht, die ZIP-Datei hochzuladen, etwa vom iPhone aus.
+      - name: Projekt entpacken
+        run: |
+          if [ ! -f pubspec.yaml ]; then
+            zip=$(find . -maxdepth 1 -name '*.zip' | head -n 1)
+            if [ -z "$zip" ]; then
+              echo "::error::Weder pubspec.yaml noch eine ZIP-Datei gefunden. Lade kanalwerk.zip in den Hauptordner hoch."
+              exit 1
+            fi
+            unzip -q "$zip" -d entpackt
+            cp -R entpackt/kanalwerk/. .
+            rm -rf entpackt
+          fi
+          mkdir -p logs
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Projekt vorbereiten
+        run: |
+          flutter --version | tee logs/version.txt
+          xcodebuild -version | tee -a logs/version.txt
+          dart tool/setup.dart ios 2>&1 | tee logs/1-setup.txt
+
+      # Fehler hier stoppen den Build nicht, damit ein Lauf alles zeigt.
+      - name: Code prüfen
+        continue-on-error: true
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings 2>&1 | tee logs/2-analyse.txt
+
+      - name: Tests
+        continue-on-error: true
+        run: flutter test 2>&1 | tee logs/3-tests.txt
+
+      - name: App bauen
+        run: flutter build ios --release --no-codesign 2>&1 | tee logs/4-build.txt
+
+      - name: IPA verpacken
+        run: |
+          mkdir -p ipa/Payload
+          cp -R build/ios/iphoneos/Runner.app ipa/Payload/
+          cd ipa
+          zip -qry kanalwerk.ipa Payload
+          rm -rf Payload
+          ls -lh kanalwerk.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kanalwerk-ipa
+          path: ipa/kanalwerk.ipa
+          if-no-files-found: error
+
+      - name: Zusammenfassung
+        if: always()
+        run: |
+          mkdir -p logs
+          {
+            if [ -f ipa/kanalwerk.ipa ]; then
+              echo "## IPA ist fertig"
+              echo "Unten auf dieser Seite unter Artifacts: kanalwerk-ipa"
+            else
+              echo "## Build fehlgeschlagen"
+              echo "Kopiere den folgenden Text und schick ihn Claude."
+            fi
+            for f in logs/*.txt; do
+              [ -f "$f" ] || continue
+              found=$(grep -iE 'error|exception|\[E\]|fehlt|fehlgeschlagen|because ' "$f" | head -n 40 || true)
+              [ -n "$found" ] || continue
+              echo
+              echo "### $(basename "$f")"
+              echo '```'
+              echo "$found"
+              echo '```'
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: protokolle
+          path: logs
+          if-no-files-found: ignore
