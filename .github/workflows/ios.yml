@@ -17,7 +17,7 @@ defaults:
 
 jobs:
   ipa:
-    runs-on: macos-26
+    runs-on: namespace-profile-ios-build
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
